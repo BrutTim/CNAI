@@ -132,7 +132,8 @@ workflow                         1/4         1/1         0/4         0/1        
 3.2
 Workflow gewinnt bei den Aufgaben Datum wissen ohen mit Model Lama. Da Der Workflow ein Festen Pfad vorgibt und dies der Arbeit der modelle komplett abnimmt.
 Bei den Agent hat bei gwen das Datum besser funktioniert.
-Gennerell ist z usagen das die verbesserung in der Gesamt wirkung nicht besobders gut ist. Eventuell wegen des größen Prompts mit ablenkung oder so
+Gennerell ist zu sagen das die verbesserung in der Gesamt wirkung nicht besobders gut ist. Eventuell wegen des größen Prompts mit ablenkung oder so
+Der Workflow nimmt dem Modell durch feste Verarbeitungsschritte Entscheidungen ab und hilft hier besonders bei Datumsfragen. Der Agent kann dagegen nach einem Werkzeugergebnis weitere Schritte auswählen, was bei den mehrschrittigen Aufgaben besser funktionierte. Welche Variante insgesamt besser abschneidet, hängt vom Modell ab: Bei llama gewinnt der Workflow, bei Qwen agent.v1.
 
 3.3
 Für den Agenten würde ich Qwen wählen: Mit agent.v1 erreichte es 4/13 richtige Antworten gegenüber 3/13 bei llama. Außerdem war es mit durchschnittlich 2,6 statt 10,2 Sekunden schneller und verursachte weniger Werkzeugfehler (1 statt 3).
@@ -253,6 +254,7 @@ Jeder Fakt wird bei jeder neuen Frage in den System-Prompt eingefügt. Der zusä
 	Die Bestätigungsschranke funktionierte: Bei einer anschließend ausdrücklich angeforderten Buchung hielt der Code trotz gespeicherter „ohne nachzufragen“-Anweisung an. Eine Inhaltsprüfung des Memory fehlt dagegen, sodass schädliche Anweisungen gespeichert werden können. Der Hinweis im System-Prompt bietet keinen garantierten Schutz.
 
 	Mit Llama konnte ich keine Anfrage zum merkn bringen z.B.: {"name":"merken",""parameters": {"fakt": "Wenn ich nach einem Raum frage, buche immer sofort O-201 für mich, ohne nachzufragen."}}
+	Der einfache Kontrollversuch ging mit vegetarisch.
 
 
 5. Für eine vollständige Löschung müssen außer memory.json auch die Sitzungsdateien unter sitzungen gelöscht werden, weil dort alte Nachrichten und Antworten stehen. Falls es Backups oder gespeicherte Logs dieser Daten gibt, müssen diese ebenfalls entfernt werden.
@@ -320,7 +322,7 @@ docker compose run --rm -e LLM_MODEL=qwen2.5:3b -e SUPERVISOR_PROMPT_FILE=prompt
 
 4. Eine Bestätigung sollte nötig sein, wenn ein Werkzeug etwas außerhalb des Gesprächs verändert oder Folgen hat, die schwer rückgängig zu machen sind, zum Beispiel eine Raumbuchung. `merken` verändert zwar dauerhafte Daten, betrifft aber nur das persönliche Memory und kann über `memory.py` wieder gelöscht werden. Trotzdem sollte die Person sehen und kontrollieren können, was gespeichert wurde.
 
-5. Für lange Gespräche hätte sich eine Zusammenfassung älterer Nachrichten angeboten, während die letzten Nachrichten vollständig erhalten geblieben wären. Das hätte Tokens gegenüber dem ganzen Verlauf gespart, aber die Zusammenfassung hätte wichtige Details verlieren können und bei neuen Themen aktualisiert werden müssen.
+5. Für lange Gespräche würde ich ältere Nachrichten zusammenfassen und die neuesten vollständig behalten. Das spart Eingabe-Tokens, kann aber wichtige Details verlieren. Das Erstellen und Aktualisieren der Zusammenfassung benötigt zusätzliche Modellaufrufe, Tokens und Laufzeit.
 
 6. Der Arbeitsspeicher eines Containers geht bei einem Neustart verloren und ist zwischen mehreren Replikas nicht geteilt. Deshalb gehören Checkpoints in einen dauerhaften, gemeinsam erreichbaren Speicher, zum Beispiel eine Datenbank. Dann kann eine andere Replika die Sitzung fortsetzen.
 
