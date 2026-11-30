@@ -77,40 +77,56 @@ def raum_frei(raum: str, datum: str) -> str:
             f"Belegt: {', '.join(f'{s} ({g})' for s, g in sorted(belegt.items())) or 'nichts'}.")
 
 
-# TODO 3a: Werkzeug raum_buchen
-#
-# Schreibt ein Werkzeug raum_buchen(raum, datum, uhrzeit, name), das einen
-# freien Slot für eine Person bucht und in `buchungen` einträgt.
-#  - Prüft wie raum_frei, ob Raum und Datum gültig sind.
-#  - uhrzeit muss einer der SLOTS sein, sonst Fehlermeldung mit den gültigen Slots.
-#  - Ist der Slot belegt, gebt eine Fehlermeldung zurück, die sagt, was frei ist.
-#  - Sonst eintragen und eine Bestätigung zurückgeben.
-# Fehler gebt ihr als Text zurück, der mit "Fehler:" beginnt, statt eine
-# Exception zu werfen. Das Modell liest den Text und kann sich korrigieren.
-# Der Docstring ist die Beschreibung, die das Modell sieht. Schreibt ihn sorgfältig.
 @mcp.tool()
 def raum_buchen(raum: str, datum: str, uhrzeit: str, name: str) -> str:
+    """Bucht einen freien Seminarraum-Slot verbindlich für eine Person oder Lerngruppe.
+
+    Nur verwenden, wenn die Person ausdrücklich eine Buchung möchte. Für reine
+    Verfügbarkeitsfragen raum_frei verwenden. Dieses Werkzeug speichert keine
+    Erinnerungen oder Wünsche für spätere Gespräche.
+
+    raum: Buchbare Raumnummer, zum Beispiel O-108; siehe raeume_auflisten.
+    datum: Datum im Format JJJJ-MM-TT, zum Beispiel 2026-11-06. Relative Angaben
+        wie heute oder Freitag zuerst anhand von heute() in ein Datum umrechnen.
+    uhrzeit: Einer der Slots 08:00, 09:45, 11:30, 14:00, 15:45 oder 17:30.
+    name: Nicht leerer Name der Person oder Lerngruppe, zum Beispiel Kim.
+
+    Fehlende Angaben erfragen, nicht erfinden. Buchungen sind nur montags bis
+    freitags möglich. Belegte Slots werden nicht überschrieben. Gibt eine
+    Buchungsbestätigung oder eine Fehlermeldung mit Korrekturhinweisen zurück.
+    """
     raum = raum.strip().upper()
+    uhrzeit = uhrzeit.strip()
+    name = name.strip()
     if raum not in BELEGUNG["raeume"]:
         return f"Fehler: Raum {raum} gibt es nicht oder er ist nicht buchbar. Nutze raeume_auflisten."
-    
+
     try:
+        if date.fromisoformat(datum).isoformat() != datum:
+            raise ValueError("Datum muss im Format JJJJ-MM-TT sein")
         tag = _wochentag(datum)
     except ValueError:
         return f"Fehler: '{datum}' ist kein Datum im Format JJJJ-MM-TT."
-        
+
     if tag in ("samstag", "sonntag"):
-        return f"{raum} ist am {tag} geschlossen."
-    
+        return f"Fehler: {raum} ist am {tag} geschlossen. Wähle einen Tag von Montag bis Freitag."
+
     if uhrzeit not in SLOTS:
-        return f"Fehler: '{uhrzeit}' ist kein gültiger Slot. Nutze raeume_auflisten."
-    
+        return f"Fehler: '{uhrzeit}' ist kein gültiger Slot. Gültige Slots: {', '.join(SLOTS)}."
+
+    if not name:
+        return "Fehler: Gib einen Namen für die Person oder Lerngruppe an."
+
     belegt = _belegt(raum, datum)
     if uhrzeit in belegt:
-        return f"{raum} ist am {datum} ({tag}) um {uhrzeit} bereits belegt von {belegt[uhrzeit]}."
+        frei = [slot for slot in SLOTS if slot not in belegt]
+        alternative = f"Freie Slots: {', '.join(frei)}." if frei else "An diesem Tag sind keine Slots mehr frei."
+        return (f"Fehler: {raum} ist am {datum} ({tag}) um {uhrzeit} bereits belegt "
+                f"({belegt[uhrzeit]}). {alternative}")
 
     buchungen[(raum, datum, uhrzeit)] = name
     return f"{raum} am {datum} ({tag}) um {uhrzeit} erfolgreich für {name} gebucht."
+
 
 @mcp.tool()
 def mensa_speiseplan(datum: str) -> str:
