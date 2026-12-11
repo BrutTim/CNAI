@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+sitzungen/
+memory.json
+anfrage.json
+.DS_Store

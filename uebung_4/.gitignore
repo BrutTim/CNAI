@@ -1,0 +1,10 @@
+.env
+__pycache__/
+# Teil 4: Checkpoints und Langzeit-Memory enthalten eure Unterhaltungen
+sitzungen/
+memory.json
+
+# Übung 4: lokale Werkzeuge, Clusterzugang und Messanfragen
+anfrage.json
+.local/
+.DS_Store
