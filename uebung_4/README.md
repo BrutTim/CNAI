@@ -178,7 +178,7 @@ Checkpoint laden, die Aktion doppelt ausführen und Änderungen überschreiben.
 Die zweite Anfrage erhält stattdessen HTTP 409.
 
 Normalerweise gibt `finally` die Sperre frei; nach einem Pod-Absturz läuft
-sie spätestens nach 180 s ab. 
+sie spätestens nach 180 s ab.
 
 ### Teil 2.3 · Aufgabe 3: Idempotenz und `tool_call_id`
 
@@ -326,3 +326,213 @@ in 180 Sekunden gemessen.
 Diese Einstellungen sichern Verfügbarkeit und laufende Anfragen ab,
 verhindern aber nicht jeden kurzen Übergangsfehler beim Wechsel der
 Service-Endpunkte.
+
+## Teil 4 · Den eigenen Model Server messen
+
+### Teil 4.1 · Messergebnisse
+
+Wir haben auf einem **MacBook Pro mit Apple M3 und 8 GB RAM im Akkubetrieb** gemessen.
+Neben Docker Desktop mit dem kind-Cluster und dem Terminal liefen NoMachine, OpenVPN, WhatsApp und Google Chrome.
+
+Der Model Server verwendete Qwen2.5-3B-Instruct (Q4_K_M) mit vier CPU-Threads und vier Slots.
+„Kurz“ bezeichnet die Standardfrage des Messskripts, „Agent“ die Mensa-Anfrage aus
+`anfrage.json` mit System-Prompt, Memory und zehn Werkzeugbeschreibungen.
+Pro Runde liefen eine oder vier Anfragen gleichzeitig. Die Temperatur betrug 0.
+Den Warmlauf haben wir jeweils verworfen.
+
+| Kennzahl | Kurz · 1 | Kurz · 4 parallel | Agent · 1 | Agent · 1 ohne Cache | Agent · 4 parallel |
+|---|---:|---:|---:|---:|---:|
+| Runden | 3 | 3 | 3 | 2 | 3 |
+| Anfragen gesamt | 3 | 12 | 3 | 2 | 12 |
+| TTFT p50 / p90 (s) | 0,586 / 0,692 | 1,748 / 2,379 | 1,082 / 1,197 | 19,756 / 20,101 | 3,542 / 59,177 |
+| TPOT p50 / p90 (ms/Token) | 37,4 / 63,7 | 59,6 / 68,7 | 42,2 / 47,8 | 23,7 / 24,4 | 53,4 / 54,7 |
+| **Gesamtdurchsatz (Token/s)** | **19,0** | **52,9** | **12,7** | **1,6** | **5,5** |
+| Prompt-Token je Anfrage | 67 | 67–68 | 1708 | 1708 | 1708–1709 |
+| Davon aus dem Cache | 32 | 0–32 | 1692 | 0 | 3–1692 |
+| Prefill p50 (s) | 0,518 | 1,643 | 0,433 | 19,022 | 1,561 |
+
+Bei den Prompt- und Cache-Token geben wir jeweils Minimum und Maximum pro Anfrage an.
+Der Gesamtdurchsatz zählt die erzeugten Output-Token aller Anfragen pro Sekunde.
+
+<details>
+<summary>Messbefehle und Originalausgaben aller fünf Messungen</summary>
+
+```text
+python messen/messen.py
+Server: http://localhost:8080   Modell: (nicht angegeben)
+1 parallel x 3 Runden, max_tokens 128, Temperatur 0.0
+Warmlauf (nicht gezählt): TTFT 5.911 s, 128 Token in 17.50 s
+  Runde 1: 1 Anfrage(n), 128 Token in 5.26 s
+  Runde 2: 1 Anfrage(n), 128 Token in 5.33 s
+  Runde 3: 1 Anfrage(n), 128 Token in 9.64 s
+
+Kennzahl                   p50       p90    Mittel       Max
+TTFT [s]                 0.586     0.692     0.626     0.719
+TPOT [ms/Token]           37.4      63.7      48.2      70.3
+Gesamtzeit [s]            5.33      8.78      6.74      9.64
+Output-Token               128       128       128       128
+Token/s je Anfrage        24.0      24.3      20.5      24.3
+
+Anfragen: 3   Output-Token: 384   Messzeit: 20.23 s
+Gesamtdurchsatz: 19.0 Token/s
+Token gezählt über: usage vom Server
+Prompt-Token je Anfrage: 67 bis 67, davon aus dem Cache: 32 bis 32
+Prefill auf dem Server (timings.prompt_ms) p50: 0.518 s
+
+
+python messen/messen.py -n 4
+Server: http://localhost:8080   Modell: (nicht angegeben)
+4 parallel x 3 Runden, max_tokens 128, Temperatur 0.0
+Warmlauf (nicht gezählt): TTFT 1.229 s, 128 Token in 6.28 s
+  Runde 1: 4 Anfrage(n), 512 Token in 9.34 s
+  Runde 2: 4 Anfrage(n), 512 Token in 10.40 s
+  Runde 3: 4 Anfrage(n), 512 Token in 9.32 s
+
+Kennzahl                   p50       p90    Mittel       Max
+TTFT [s]                 1.748     2.379     1.935     2.380
+TPOT [ms/Token]           59.6      68.7      61.0      68.7
+Gesamtzeit [s]            9.34     10.40      9.69     10.40
+Output-Token               128       128       128       128
+Token/s je Anfrage        13.7      13.7      13.2      13.7
+
+Anfragen: 12   Output-Token: 1536   Messzeit: 29.06 s
+Gesamtdurchsatz: 52.9 Token/s
+Token gezählt über: usage vom Server
+Prompt-Token je Anfrage: 67 bis 68, davon aus dem Cache: 0 bis 32
+Prefill auf dem Server (timings.prompt_ms) p50: 1.643 s
+
+python messen/messen.py --anfrage anfrage.json --max-tokens 64 --details
+Server: http://localhost:8080   Modell: (nicht angegeben)
+1 parallel x 3 Runden, max_tokens 64, Temperatur 0.0, Anfrage aus anfrage.json
+Warmlauf (nicht gezählt): TTFT 23.051 s, 33 Token in 24.03 s
+  Runde 1: 1 Anfrage(n), 33 Token in 2.71 s
+  Runde 2: 1 Anfrage(n), 33 Token in 2.37 s
+  Runde 3: 1 Anfrage(n), 33 Token in 2.69 s
+
+Runde   TTFT s  TPOT ms  Gesamt s  Token  Token/s  Prompt  Cache
+    1    0.961     49.3      2.71     33     12.2    1708   1692
+    2    1.082     35.5      2.37     33     14.0    1708   1692
+    3    1.225     42.2      2.69     33     12.3    1708   1692
+
+Kennzahl                   p50       p90    Mittel       Max
+TTFT [s]                 1.082     1.197     1.089     1.225
+TPOT [ms/Token]           42.2      47.8      42.3      49.3
+Gesamtzeit [s]            2.69      2.71      2.59      2.71
+Output-Token                33        33        33        33
+Token/s je Anfrage        12.3      13.6      12.8      14.0
+
+Anfragen: 3   Output-Token: 99   Messzeit: 7.77 s
+Gesamtdurchsatz: 12.7 Token/s
+Token gezählt über: usage vom Server
+Prompt-Token je Anfrage: 1708 bis 1708, davon aus dem Cache: 1692 bis 1692
+Prefill auf dem Server (timings.prompt_ms) p50: 0.433 s
+
+
+python messen/messen.py --anfrage anfrage.json --max-tokens 64 --details --ohne-cache -r 2
+Server: http://localhost:8080   Modell: (nicht angegeben)
+1 parallel x 2 Runden, max_tokens 64, Temperatur 0.0, Anfrage aus anfrage.json, ohne Prompt-Cache
+Warmlauf (nicht gezählt): TTFT 20.828 s, 33 Token in 21.65 s
+  Runde 1: 1 Anfrage(n), 33 Token in 21.01 s
+  Runde 2: 1 Anfrage(n), 33 Token in 20.19 s
+
+Runde   TTFT s  TPOT ms  Gesamt s  Token  Token/s  Prompt  Cache
+    1   20.187     22.9     21.01     33      1.6    1708      0
+    2   19.325     24.6     20.19     33      1.6    1708      0
+
+Kennzahl                   p50       p90    Mittel       Max
+TTFT [s]                19.756    20.101    19.756    20.187
+TPOT [ms/Token]           23.7      24.4      23.7      24.6
+Gesamtzeit [s]           20.60     20.93     20.60     21.01
+Output-Token                33        33        33        33
+Token/s je Anfrage         1.6       1.6       1.6       1.6
+
+Anfragen: 2   Output-Token: 66   Messzeit: 41.20 s
+Gesamtdurchsatz: 1.6 Token/s
+Token gezählt über: usage vom Server
+Prompt-Token je Anfrage: 1708 bis 1708, davon aus dem Cache: 0 bis 0
+Prefill auf dem Server (timings.prompt_ms) p50: 19.022 s
+
+
+python messen/messen.py --anfrage anfrage.json --max-tokens 64 --details -n 4
+Server: http://localhost:8080   Modell: (nicht angegeben)
+4 parallel x 3 Runden, max_tokens 64, Temperatur 0.0, Anfrage aus anfrage.json
+Warmlauf (nicht gezählt): TTFT 2.425 s, 33 Token in 3.52 s
+  Runde 1: 4 Anfrage(n), 132 Token in 61.13 s
+  Runde 2: 4 Anfrage(n), 132 Token in 5.09 s
+  Runde 3: 4 Anfrage(n), 132 Token in 5.27 s
+
+Runde   TTFT s  TPOT ms  Gesamt s  Token  Token/s  Prompt  Cache
+    1   59.282     54.5     61.13     33      0.5    1708      3
+    1   59.102     54.7     61.02     33      0.5    1708   1692
+    1   59.185     54.8     61.09     33      0.5    1708      3
+    1   59.103     54.7     61.03     33      0.5    1708      3
+    2    3.212     53.4      5.09     33      6.5    1708   1692
+    2    3.212     53.4      5.09     33      6.5    1708   1692
+    2    3.211     53.4      5.09     33      6.5    1708   1692
+    2    3.212     53.4      5.09     33      6.5    1708   1692
+    3    3.542     48.5      5.26     33      6.3    1709   1692
+    3    3.542     48.5      5.26     33      6.3    1709   1692
+    3    3.541     48.5      5.26     33      6.3    1709   1692
+    3    3.542     48.5      5.27     33      6.3    1709   1692
+
+Kennzahl                   p50       p90    Mittel       Max
+TTFT [s]                 3.542    59.177    21.974    59.282
+TPOT [ms/Token]           53.4      54.7      52.2      54.8
+Gesamtzeit [s]            5.26     61.08     23.81     61.13
+Output-Token                33        33        33        33
+Token/s je Anfrage         6.3       6.5       4.4       6.5
+
+Anfragen: 12   Output-Token: 396   Messzeit: 71.49 s
+Gesamtdurchsatz: 5.5 Token/s
+Token gezählt über: usage vom Server
+Prompt-Token je Anfrage: 1708 bis 1709, davon aus dem Cache: 3 bis 1692
+Prefill auf dem Server (timings.prompt_ms) p50: 1.561 s
+```
+
+</details>
+
+
+### Teil 4.2
+
+Kurze Frage: Durch die parallele Verarbeitung steigen TTFT und TPOT, da sich vier Anfragen die verfügbaren CPU-Ressourcen teilen. Gleichzeitig steigt der Gesamtdurchsatz durch Continuous Batching um etwa 178 %.
+
+Echte Anfrage: Auch hier steigen TTFT und TPOT. Allerdings sinkt der Gesamtdurchsatz um etwa 57 %, da der deutlich längere Prompt mit rund 1708 Token einen hohen Rechenaufwand beim Prefill verursacht. Besonders die erste Runde mit teilweise ungefülltem Prompt-Cache verlängert die gesamte Messzeit erheblich.
+
+In der ersten Runde konnte nur einer der vier Slots den bereits gespeicherten Prompt-Anfang vollständig wiederverwenden. Die anderen drei mussten fast alle 1708 Prompt-Token im rechenintensiven Prefill neu verarbeiten. Ab der zweiten Runde konnten alle vier Slots jeweils 1692 Token aus dem Prompt-Cache übernehmen. Dadurch reduzierte sich der Rechenaufwand erheblich.
+
+### Teil 4.3 – Prefill und Prompt-Cache
+
+| Kennzahl                  | Mit Cache      | Ohne Cache   |
+| ------------------------- | -------------- | ------------ |
+| Prompt-Token              | 1708           | 1708         |
+| Davon aus dem Cache       | 1692           | 0            |
+| Prefill-Dauer (p50)       | 0,433 s        | 19,022 s     |
+| Effektive Geschwindigkeit | 3944,6 Token/s | 89,8 Token/s |
+
+Die Prefill-Geschwindigkeit ergibt sich aus Prompt-Token geteilt durch Prefill-Dauer.
+
+
+
+Durch den Prompt-Cache ist der Prefill etwa **44-mal schneller**. Bei mehreren Modellaufrufen kann der Agent den bereits berechneten Prompt-Anfang wiederverwenden und spart dadurch Rechenzeit.
+
+
+
+Ändert sich der System-Prompt durch neues Memory, müssen alle Token ab der ersten Abweichung neu berechnet werden. Dadurch steigen Prefill-Dauer und TTFT.
+
+## Teil 5.4 Reflexion
+
+### 5.4.1
+
+Checkpoints, Memory und Buchungen liegen zentral in Valkey und bleiben beim Ausfall eines API- oder MCP-Pods erhalten. Bei einem Neustart von Valkey werden die Daten aus der AOF-Datei auf dem PVC wiederhergestellt. Der KV-Cache liegt im Arbeitsspeicher des Model Servers und geht bei dessen Neustart verloren. Die Modellgewichte bleiben auf einem separaten PVC erhalten und werden beim Neustart erneut geladen.
+
+## 5.4.2
+
+Valkey ist mit nur einer Replika ein Single Point of Failure. Bei einem Ausfall sind Checkpoints, Memory und Buchungen vorübergehend nicht verfügbar, bis Valkey neu gestartet und die Daten wiederhergestellt wurden. In Produktion würden wir mehrere Valkey-Replikas mit Sentinel einsetzen, um bei einem Ausfall automatisch auf eine andere Replika umzuschalten.
+
+### 5.4.3
+
+Geht nach einer erfolgreichen Buchung die Antwort durch einen Netzwerkfehler oder Pod-Ausfall verloren, weiß der Agent nicht, ob die Buchung durchgeführt wurde. Ein erneuter Versuch kann daher zu einer mehrfachen Ausführung führen. Stattdessen garantieren wir durch Idempotenz und atomare Buchungen mit SET NX, dass derselbe Slot höchstens einmal vergeben wird und wiederholte Buchungen mit demselben Namen erfolgreich bestätigt werden.
+
+### 5.4.4
+
+Die Campus-API würden wir anhand der Anzahl gleichzeitig bearbeiteter Anfragen pro Pod skalieren. Den Model Server würden wir anhand der Warteschlangenlänge (llamacpp:requests_deferred) skalieren. Die CPU-Auslastung ist dafür ungeeignet, da bereits eine einzelne Anfrage alle CPU-Kerne auslasten kann, obwohl noch keine Anfragen warten.
