@@ -18,8 +18,6 @@ und die Messwerte dazu stehen unten bei **Teil 1 · Aufgabe 2**.
 
 ### Teil 1.3
 
-in Ausfall des Model Servers lässt sich durch einen Neustart der API-Pods nicht beheben. Eine solche Liveness-Prüfung würde unnötige Neustarts auslösen. Bei Readiness könnte derselbe Ausfall alle API-Replikas gleichzeitig aus dem Verkehr nehmen, obwohl beispielsweise das Lesen von Sitzungen weiterhin funktioniert. Fehler bei Modellanfragen werden stattdessen in der Anfragebehandlung mit HTTP 502 zurückgegeben.
-
 python app/frag.py --sitzung kim --verlauf
   user      Ist O-108 am Freitag um 14 Uhr frei?
   assistant → raum_frei({"raum": "O-108", "datum": "2026-11-05"})
@@ -122,3 +120,7 @@ Währenddessen werden die Speicherwerte ungefähr einmal pro Sekunde erfasst.
 Der Lasttest umfasst vier parallele Anfragen in zwei Runden. Er prüft diesen
 konkreten Anwendungsfall; volle 4.096 Token in jedem Slot und ein vollständig
 gefüllter Prompt-Cache werden damit nicht garantiert erreicht.
+
+### Teil 1 · Aufgabe 3
+
+in Ausfall des Model Servers lässt sich durch einen Neustart der API-Pods nicht beheben. Eine solche Liveness-Prüfung würde unnötige Neustarts auslösen. Bei Readiness könnte derselbe Ausfall alle API-Replikas gleichzeitig aus dem Verkehr nehmen, obwohl beispielsweise das Lesen von Sitzungen weiterhin funktioniert. Fehler bei Modellanfragen werden stattdessen in der Anfragebehandlung mit HTTP 502 zurückgegeben.
