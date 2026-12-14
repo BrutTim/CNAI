@@ -72,12 +72,18 @@ spec:
             limits:
               cpu: "4"
               memory: "5Gi"
-          # TODO 1a (Probes): Startup-, Readiness- und Liveness-Probe auf /health.
-          # Wie lange darf das Laden des 3B-Modells höchstens dauern?
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 2
             failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
       volumes:
         - name: modelle
           persistentVolumeClaim:
