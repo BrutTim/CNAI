@@ -337,3 +337,131 @@ Für ein gemeinsames Dateisystem über mehrere Nodes wäre ein Speicher mit
 gleichzeitigen Schreibzugriffe: Sperren und sichere Checkpoint-Aktualisierungen
 bleiben erforderlich. Mit Valkey greifen die API-Pods stattdessen über das
 Netzwerk auf gemeinsame Schlüssel und atomare Operationen zu.
+
+## Teil 3
+
+### Teil 3.1 · Aufgabe 1: API- und Valkey-Pods löschen
+
+| Versuch | Beobachtung | Erklärung und Nutzersicht |
+|---|---|---|
+| Beide API-Pods löschen | Neue Pods nach ca. 12 s bereit; Checkpoint unverändert; Bestätigung danach HTTP 200, Status `fertig`. | Sitzungen liegen in Valkey. Während beide API-Pods fehlen, gibt es eine kurze Unterbrechung; danach kann die Buchung bestätigt werden. |
+| Valkey-Pod löschen | Sitzungen und bestehende Buchung unverändert; Bestätigung danach HTTP 200. `/bereit` kurz HTTP 503, `/health` weiter HTTP 200. | Valkey lädt die AOF-Datei vom erhaltenen PVC `zustand-daten`. Zustandsabhängige Aktionen fallen kurz aus, der API-Prozess lebt weiter. |
+
+`kubectl get pods` zeigte jeweils neue Pod-Namen. Das Valkey-Startlog
+bestätigte `DB loaded from append only file`. Der Schlüssel `memory` war
+vorher nicht vorhanden.
+
+### Teil 3.1 · Aufgabe 2: Bearbeitenden API-Pod hart löschen
+
+| Zeitpunkt | Gemessene Reaktion |
+|---|---|
+| Pod hart gelöscht | Client-Verbindung abgebrochen: `RemoteDisconnected: Remote end closed connection without response`. |
+| Checkpoint danach | Status `laeuft`; Frage, ein Modellaufruf und Mensa-Werkzeugergebnis vorhanden, abschließende Antwort fehlt. |
+| Sofort neue Frage oder `--fortsetzen` | HTTP 409: `Die Sitzung wird gerade bearbeitet (Sperre).` Sperren-TTL noch 171 s. |
+| 185 s nach dem Löschen | TTL `-2` (Schlüssel abgelaufen); `--fortsetzen` auf einer anderen Replika erfolgreich: HTTP 200, `fertig` nach 9,66 s. |
+
+Der harte Abbruch verhindert die Freigabe im `finally`-Block. Die Sperre
+bleibt deshalb bis zum Ablauf ihrer 180 s bestehen, gerechnet ab dem
+Anfragestart. Danach kann eine andere Replika den letzten Checkpoint laden
+und fortsetzen. Das gespeicherte Werkzeugergebnis wurde wiederverwendet;
+nur die unterbrochene Modellberechnung musste wiederholt werden. Kubernetes
+startet einen Ersatz-Pod, übernimmt aber nicht automatisch die offene Anfrage.
+
+Die andere API-Replika blieb erreichbar. Der Beobachter sah durchgehend
+HTTP 200 und nach 18,2 s erstmals den Ersatz-Pod. Kubernetes meldete
+`Killing`, `SuccessfulCreate` und `Started`. Für die betroffene Person
+bedeutet das: Verbindungsabbruch, vorübergehend gesperrte Sitzung und danach
+gezieltes Fortsetzen mit `--fortsetzen`.
+
+### Teil 3.1 · Beobachterprotokoll
+
+Die `/health`-Abfrage lief alle 0,5 s; die Beobachtungsfenster überlappten teilweise.
+
+| Beobachtungsfenster | Dauer | HTTP 200 | Verbindungsfehler |
+|---|---:|---:|---:|
+| Beide API-Pods ersetzen | 180 s | 335 | 15 |
+| Valkey-Pod ersetzen | 180 s | 358 | 0 |
+| Harter API-Ausfall und Wiederaufnahme | 300 s | 597 | 0 |
+
+Die 15 Fehler traten auf, als beide API-Pods fehlten. Erfolgreiche
+Health-Checks garantieren weder einen erreichbaren Zustandsspeicher noch
+den Erfolg einer bereits laufenden Anfrage. Abschließend waren API/MCP
+jeweils **2/2**, Modell/Valkey **1/1 bereit**.
+
+### Teil 3.2 · Aufgabe 1: Start mit 1 GiB
+
+ `kubectl get pods -l app=modell -w` zeigte den neuen Pod und seine Neustarts. `kubectl describe pod` bestätigte
+bereits nach etwa neun Sekunden:
+
+```text
+Last State: Terminated
+Reason:     OOMKilled
+Exit Code:  137
+```
+
+Der alte Modell-Pod blieb `1/1 Running`, weil der neue seine Startup-Probe
+nicht bestand. Beim RollingUpdate darf bei einer Replika kein verfügbarer
+Pod entfallen (`maxUnavailable: 25%` wird auf 0 abgerundet). Eine echte
+Agentenanfrage wurde deshalb weiterhin erfolgreich beantwortet: HTTP 200
+nach 22,78 s. Der Rollout steckte fest.
+
+### Teil 3.2 · Aufgabe 2: 2304 MiB unter Last
+
+Der Speicher wurde während der Last ungefähr alle 1–2 Sekunden aus
+`memory.stat` und `memory.current` erfasst:
+
+| Messpunkt | `anon` | `file` | `memory.current` |
+|---|---:|---:|---:|
+| Nach dem Start | 1898,72 MiB | 396,20 MiB | 2303,52 MiB |
+| Höchster gemessener `anon`-Wert vor OOM | 2211,53 MiB | 82,68 MiB | 2303,77 MiB |
+
+Zuerst lief `messen.py --anfrage anfrage.json -n 4 --ohne-cache -r 2`.
+Sieben der acht Messanfragen gelangen, eine endete mit Timeout; die Runden
+dauerten rund 258 bzw. 217 s. Beim anschließenden Lauf mit
+`-n 8 -r 1 --max-tokens 256` kam es **bereits im Warmlauf** zu
+`OOMKilled` (Exitcode 137), nach insgesamt rund neun Minuten Pod-Laufzeit.
+Die eigentliche Phase mit acht parallelen Anfragen wurde dadurch nicht erreicht.
+
+Der Messclient meldete `RemoteDisconnected`, der Modellcontainer startete
+neu. Eine während des Ausfalls gestellte Agentenfrage lieferte HTTP 502:
+`APIConnectionError: Connection error.`
+
+### Teil 3.2 · Aufgabe 3: Erklärung und Wiederherstellung
+
+Eingelesene Seiten zählen zum dateibasierten Speicher. Zusätzlich brauchen KV-/Prompt-Cache und Rechenpuffer anonymen Speicher. Schon nach dem erfolgreichen Start waren dafür rund
+1,85 GiB belegt.
+
+Mit `2304Mi` konnte der Kernel zunächst Dateicache freigeben. Unter Last
+wuchs `anon`, während `file` auf rund 83 MiB schrumpfte. Als weitere Speicheranforderungen nicht mehr durch Freigeben gedeckt werden konnten, griff der OOM-Killer ein.
+Das erklärt den späteren Ausfall statt eines sofortigen Startfehlers.
+
+Anschließend wurden die ursprünglichen Werte **Request `4Gi`, Limit `5Gi`**
+wiederhergestellt und der Rollout abgeschlossen. API und MCP sind jeweils
+**2/2**, Modell und Valkey **1/1 bereit**.
+
+### Teil 3.3 · Neues Image während einer Anfrage ausrollen
+
+| Zeit ab Beobachterstart | Beobachtung |
+|---|---|
+| Anfang | Die alten Pods antworteten mit Version `1.0`. |
+| 12,7 s | Ein Health-Aufruf scheiterte mit `Connection refused`. |
+| 13,7–23,2 s | Antworten wechselten zwischen `1.0` und `1.1`. |
+| 18,3 s | Die laufende Frage wurde von einem alten Pod mit Version `1.0`, HTTP 200 und Status `fertig` beantwortet. |
+| 24,2 s | Ein weiterer Health-Aufruf scheiterte mit `Connection refused`. |
+| Ab 24,7 s | Nur noch erfolgreiche Antworten mit Version `1.1`. Beide neuen Pods wurden vom Beobachter gesehen. |
+
+Die offene Anfrage überstand den Rollout. Es gab dennoch zwei kurze Fehler
+bei neuen Health-Verbindungen während des Pod-Wechsels.
+Insgesamt wurden **356 erfolgreiche Health-Abfragen und 2 Verbindungsfehler**
+in 180 Sekunden gemessen.
+
+| Einstellung in `60-campus-api.yaml` | Beitrag zum Verhalten |
+|---|---|
+| Readiness-Probe auf `/bereit` | Neue Pods werden erst für den Service bereit, wenn die API antwortet und Valkey erreichbar ist. |
+| `maxSurge: 1` | Ein zusätzlicher Pod kann starten, bevor ein alter entfernt wird. |
+| `maxUnavailable: 0` | Der Rollout plant kein Absenken unter die zwei verfügbaren Replikas; alte Pods werden erst bei bereitem Ersatz entfernt. |
+| `terminationGracePeriodSeconds: 120` | Der alte Prozess erhält Zeit zum geordneten Beenden. Uvicorn konnte die laufende Anfrage innerhalb dieser Frist abschließen. |
+
+Diese Einstellungen sichern Verfügbarkeit und laufende Anfragen ab,
+verhindern aber nicht jeden kurzen Übergangsfehler beim Wechsel der
+Service-Endpunkte.
