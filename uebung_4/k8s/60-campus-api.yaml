@@ -5,8 +5,8 @@
 # (Port 8001, Endpunkte siehe Kopf von api.py).
 #
 # Image bauen und laden (im Ordner uebung_4):
-#   docker build -t cnai-app:4.0 app
-#   kind load docker-image cnai-app:4.0 --name cnai
+#   docker build -t cnai-app:4.1 app
+#   kind load docker-image cnai-app:4.1 --name cnai
 #
 # Anwenden:   kubectl apply -f k8s/60-campus-api.yaml
 # Testen:     kubectl port-forward service/campus-api 8001:8001
@@ -20,7 +20,7 @@ metadata:
   labels:
     app: campus-api
 spec:
-  replicas: 1      # Teil 2: auf 2 erhöhen
+  replicas: 2
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -37,7 +37,7 @@ spec:
       terminationGracePeriodSeconds: 120
       containers:
         - name: api
-          image: cnai-app:4.0
+          image: cnai-app:4.1
           imagePullPolicy: IfNotPresent
           args: ["api.py"]               # ENTRYPOINT im Dockerfile ist python
           envFrom:

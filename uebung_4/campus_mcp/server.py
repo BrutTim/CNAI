@@ -7,14 +7,17 @@ unser Agent, aber genauso Claude Desktop, Cursor oder der MCP Inspector.
 Transport: Streamable HTTP unter http://<host>:8000/mcp
 
 Die Daten sind ausgedacht und liegen in belegung.json und speiseplan.json.
-Buchungen landen nur im Arbeitsspeicher und sind nach einem Neustart weg.
+Buchungen liegen mit REDIS_URL gemeinsam in Valkey, ansonsten im Arbeitsspeicher.
 """
 
 import json
+import os
 from datetime import date
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
+import redis
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
@@ -29,7 +32,10 @@ WOCHENTAGE = ["montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samsta
 # Buchungen von Studierenden: {(raum, datum, slot): name}
 buchungen: dict[tuple[str, str, str], str] = {}
 
-mcp = FastMCP("campus", host="0.0.0.0", port=8000)
+REDIS_URL = os.environ.get("REDIS_URL", "")
+r = redis.Redis.from_url(REDIS_URL, decode_responses=True, socket_timeout=5) if REDIS_URL else None
+
+mcp = FastMCP("campus", host="0.0.0.0", port=8000, stateless_http=True)
 
 
 def _wochentag(datum: str) -> str:
@@ -40,8 +46,15 @@ def _belegt(raum: str, datum: str) -> dict[str, str]:
     """Alle belegten Slots eines Raums an einem Datum, mit Grund."""
     plan = BELEGUNG["raeume"].get(raum, {})
     belegt = dict(plan.get(_wochentag(datum), {}))
-    for (r, d, slot), name in buchungen.items():
-        if r == raum and d == datum:
+    if r is not None:
+        prefix = f"buchung:{raum}:{datum}:"
+        for schluessel in r.scan_iter(match=f"{prefix}*"):
+            name = r.get(schluessel)
+            if name is not None:
+                belegt[schluessel[len(prefix):]] = f"gebucht von {name}"
+        return belegt
+    for (raumnummer, d, slot), name in buchungen.items():
+        if raumnummer == raum and d == datum:
             belegt[slot] = f"gebucht von {name}"
     return belegt
 
@@ -92,8 +105,10 @@ def raum_buchen(raum: str, datum: str, uhrzeit: str, name: str) -> str:
     name: Nicht leerer Name der Person oder Lerngruppe, zum Beispiel Kim.
 
     Fehlende Angaben erfragen, nicht erfinden. Buchungen sind nur montags bis
-    freitags möglich. Belegte Slots werden nicht überschrieben. Gibt eine
-    Buchungsbestätigung oder eine Fehlermeldung mit Korrekturhinweisen zurück.
+    freitags möglich. Derselbe Name für denselben Raum, Tag und Slot bestätigt
+    eine vorhandene Buchung erneut, ohne eine zweite anzulegen (idempotent).
+    Buchungen anderer Namen und feste Belegungen werden nicht überschrieben.
+    Gibt eine Buchungsbestätigung oder eine Fehlermeldung mit Korrekturhinweisen zurück.
     """
     raum = raum.strip().upper()
     uhrzeit = uhrzeit.strip()
@@ -117,15 +132,23 @@ def raum_buchen(raum: str, datum: str, uhrzeit: str, name: str) -> str:
     if not name:
         return "Fehler: Gib einen Namen für die Person oder Lerngruppe an."
 
-    belegt = _belegt(raum, datum)
-    if uhrzeit in belegt:
-        frei = [slot for slot in SLOTS if slot not in belegt]
-        alternative = f"Freie Slots: {', '.join(frei)}." if frei else "An diesem Tag sind keine Slots mehr frei."
-        return (f"Fehler: {raum} ist am {datum} ({tag}) um {uhrzeit} bereits belegt "
-                f"({belegt[uhrzeit]}). {alternative}")
+    # Feste Lehrveranstaltungen dürfen auch bei gleichem Namen nicht gebucht werden.
+    if uhrzeit not in BELEGUNG["raeume"][raum].get(tag, {}):
+        if r is not None:
+            schluessel = f"buchung:{raum}:{datum}:{uhrzeit}"
+            # Nur SET NX entscheidet über die Vergabe, kein getrenntes GET + SET.
+            angelegt = r.set(schluessel, name, nx=True)
+            besitzer = name if angelegt else r.get(schluessel)
+        else:
+            besitzer = buchungen.setdefault((raum, datum, uhrzeit), name)
+        if besitzer == name:
+            return f"{raum} am {datum} ({tag}) um {uhrzeit} erfolgreich für {name} gebucht."
 
-    buchungen[(raum, datum, uhrzeit)] = name
-    return f"{raum} am {datum} ({tag}) um {uhrzeit} erfolgreich für {name} gebucht."
+    belegt = _belegt(raum, datum)
+    frei = [slot for slot in SLOTS if slot not in belegt]
+    alternative = f"Freie Slots: {', '.join(frei)}." if frei else "An diesem Tag sind keine Slots mehr frei."
+    return (f"Fehler: {raum} ist am {datum} ({tag}) um {uhrzeit} bereits belegt "
+            f"({belegt.get(uhrzeit, 'gleichzeitige Änderung')}). {alternative}")
 
 
 @mcp.tool()
@@ -144,11 +167,28 @@ def mensa_speiseplan(datum: str) -> str:
     return f"Mensa am {tag}, {datum}:\n" + "\n".join(f"- {g}" for g in gerichte)
 
 
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> PlainTextResponse:
+    try:
+        if r is not None:
+            await run_in_threadpool(r.ping)
+        return PlainTextResponse("ok")
+    except redis.RedisError:
+        return PlainTextResponse("Valkey nicht erreichbar", status_code=503)
+
+
+def _buchungen_loeschen() -> None:
+    if r is not None:
+        for schluessel in r.scan_iter(match="buchung:*"):
+            r.delete(schluessel)
+    buchungen.clear()
+
+
 @mcp.custom_route("/zuruecksetzen", methods=["POST"])
 async def zuruecksetzen(request: Request) -> PlainTextResponse:
     """Kein Werkzeug, nur für messen.py: alle Buchungen löschen,
     damit jede Messung mit derselben Raumbelegung startet."""
-    buchungen.clear()
+    await run_in_threadpool(_buchungen_loeschen)
     return PlainTextResponse("ok")
 
 

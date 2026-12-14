@@ -10,13 +10,16 @@ um später genau an derselben Stelle weiterzumachen.
   status          "laeuft", "wartet_auf_bestaetigung", "fertig" oder "abgebrochen"
   offene_aktion   der schreibende Werkzeugaufruf, der auf ein Ja oder Nein wartet
 
-Ein Checkpoint ist die Sitzung als JSON-Datei unter sitzungen/<id>.json.
+Ein Checkpoint liegt in Valkey unter sitzung:<id>, ohne REDIS_URL als
+JSON-Datei unter sitzungen/<id>.json.
 Frameworks wie LangGraph nennen das "Checkpointer". Mehr ist es nicht.
 """
 
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from speicher import verbindung
 
 ORDNER = Path("sitzungen")
 MAX_NACHRICHTEN = 20  # Kurzzeit-Fenster: so viele Nachrichten sieht das Modell höchstens
@@ -40,8 +43,12 @@ def pfad(sitzungs_id: str) -> Path:
     return ORDNER / f"{Path(sitzungs_id).name}.json"
 
 
-def speichern(sitzung: Sitzung) -> Path:
-    """Schreibt die Sitzung als JSON nach sitzungen/<id>.json (Checkpoint)."""
+def speichern(sitzung: Sitzung) -> Path | None:
+    """Speichert den Checkpoint in Valkey oder lokal; nur lokal gibt es einen Pfad."""
+    r = verbindung()
+    if r is not None:
+        r.set(f"sitzung:{sitzung.id}", json.dumps(asdict(sitzung), ensure_ascii=False))
+        return None
     # TODO 4a (Teil 1): Checkpoint schreiben
     #
     # Legt den ORDNER an, falls es ihn nicht gibt, und schreibt asdict(sitzung)
@@ -58,6 +65,10 @@ def speichern(sitzung: Sitzung) -> Path:
 
 def laden(sitzungs_id: str) -> Sitzung | None:
     """Liest eine gespeicherte Sitzung. Gibt None zurück, wenn es sie nicht gibt."""
+    r = verbindung()
+    if r is not None:
+        daten = r.get(f"sitzung:{sitzungs_id}")
+        return Sitzung(**json.loads(daten)) if daten is not None else None
     # TODO 4a (Teil 1): Checkpoint lesen
     #
     # Gibt es pfad(sitzungs_id) nicht, gebt None zurück. Sonst JSON lesen und
